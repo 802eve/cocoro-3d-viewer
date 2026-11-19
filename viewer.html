@@ -1107,7 +1107,8 @@ function initTextureCompose() {
   const ar = origW / origH;
   // ★ L1 2026-05-02: iOS は canvas 1024 まで下げる (ポロ以降のメモリ枯渇対策)
   //   2048²×4byte = 16MB → 1024²×4byte = 4MB に削減 (画質は妥協・安定優先)
-  const TARGET_CANVAS_MIN = _isIOS ? 1024 : 4096;
+  // ★ 2026-11-19: Android などスマホも 2048 に（従来は PC と同じ 4096＝64MB でメモリ不足になりやすかった）
+  const TARGET_CANVAS_MIN = _isIOS ? 1024 : (_isMobile ? 2048 : 4096);
   const w = Math.max(origW, TARGET_CANVAS_MIN);
   const h = Math.max(origH, Math.round(w / ar));
 
@@ -1989,15 +1990,26 @@ async function applyExternalConfig(cfg) {
   applyState();
 }
 
+// ★ 2026-11-19: スマホではデザイン画像を小さめに取る（4096px の画像はスマホのメモリを使い切り、
+//   「3Dの読み込みに失敗しました」の画面になることがある）。3Dに貼る大きさには 1600〜2048px で十分。
+const _MOBILE_IMG_PX = _isIOS ? 1600 : 2048;
+function _mobileImgUrl(u){
+  if (!_isMobile || typeof u !== 'string') return u;
+  const m = /^(https:\/\/lh3\.googleusercontent\.com\/d\/[^=]+)(?:=s(\d+))?$/.exec(u);
+  if (!m) return u;
+  const cur = m[2] ? parseInt(m[2], 10) : Infinity;
+  return m[1] + '=s' + Math.min(cur, _MOBILE_IMG_PX);
+}
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     // 2026-04-24: Drive 画像URLは lh3.googleusercontent.com / drive.google.com/uc の2形式を試す
     //   CORS や HTTP エラーで失敗した場合に別形式でリトライすることで成功率UP
+    src = _mobileImgUrl(src);
     const candidates = [src];
     const m = /^https:\/\/lh3\.googleusercontent\.com\/d\/([^=]+)(?:=.*)?$/.exec(src);
     if (m) {
       // lh3 → drive.google.com/thumbnail へのフォールバック
-      candidates.push(`https://drive.google.com/thumbnail?id=${m[1]}&sz=w3200`);
+      candidates.push(`https://drive.google.com/thumbnail?id=${m[1]}&sz=w${_isMobile ? _MOBILE_IMG_PX : 3200}`);
       candidates.push(`https://drive.google.com/uc?export=view&id=${m[1]}`);
     }
     let idx = 0;
