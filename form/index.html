@@ -8143,9 +8143,12 @@ function calcEstimate(){
   for(const t of PRICING.bodyDiscount){ if(qty >= t.minQty){ bodyDiscRate = t.rate; break; } }
   const bodyDiscAmount = Math.round(bodyCost * bodyDiscRate);
 
-  // 納期倍率 — ★ 2026-06-02: プリント代(版代+インク代+転写代)のみに適用 (ボディ/色替え/特殊色/アップチャージ/データ/手数料/送料は対象外)
+  // 納期倍率 — ★ 2026-11-30: 「プリント代(インク代+転写代) + 素材アップチャージ」に適用。
+  //   🔒 版代は対象外（急いでも版は1回しか作らないため）。社内の oeRecalc / updateDoSummary と同じ base。
+  //   🔒 アップチャージが掛かるボディ(パーカー・スウェット・袖など)は上乗せ後のプリント代を割増・割引する。
+  //   🚫 ボディ代・色替え代・特殊色・調色代・データ代・手数料・送料は対象外。
   const dlMul = deadlineMul();
-  const dlBase = (plateCost||0) + (inkCost||0) + (transferCost||0);
+  const dlBase = (inkCost||0) + (transferCost||0) + (upchargeCost||0);
   const dlAdjAmt = Math.round(dlBase * dlMul) - dlBase;   // 割増(+) / 割引(-) 額
   const beforeTax  = (subtotal - bodyDiscAmount) + dlAdjAmt;
   // ★ 2026-05-30: 税込は「税抜 + floor(税抜×0.1)」に統一 (見積書/請求書6196-6199・社内と完全一致。round だと1円ズレる)
