@@ -12940,7 +12940,7 @@ function _3d_launchViewer(cfg){
   try { sessionStorage.setItem('tshirt3dConfig', json); } catch(e){}
   const modelKey = _3d_getModelKey();
   // ★ 2026-05-08: viewer.html バージョン (unlit overlay) — キャッシュバスティング
-  let url = _3D_VIEWER_PATH + '?model=' + modelKey + '&cfgKey=' + encodeURIComponent(cfgKey) + '&v=93';
+  let url = _3D_VIEWER_PATH + '?model=' + modelKey + '&cfgKey=' + encodeURIComponent(cfgKey) + '&v=94';
   // ★ 2026-05-29: 戻り先 URL を渡す (viewer の「戻る」で確実に元ページへ戻すため。
   //   window.close() がブロックされるモバイル等でも back URL で現タブを置換して戻れる)
   try { url += '&back=' + encodeURIComponent(location.href); } catch(e){}
