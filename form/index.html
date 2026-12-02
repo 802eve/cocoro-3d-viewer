@@ -4427,9 +4427,11 @@ const PER_BOX_QTY = {
   polo:   80,
   hoodie: 40,
   sweat:  40,
+  other:  40,   // ★ 2026-12-02: その他（料金設定から変えられる）
 };
 function _perBoxFor(catKey){
-  return PER_BOX_QTY[catKey] || 40;   // 不明なカテゴリは 40枚 / 箱で安全側
+  // ★ 2026-12-02: 不明なカテゴリも料金設定の『その他』から読む（既定 40枚 / 箱で安全側）
+  return PER_BOX_QTY[catKey] || PER_BOX_QTY.other || 40;
 }
 // 全ラインの箱数を合算 (カテゴリ別に切り上げ)
 function calcShippingBoxes(){
@@ -4450,7 +4452,14 @@ function calcShippingBoxes(){
 }
 // たたみ・袋入れ料金 (per piece) — 加工_価格表.xlsm の upcharge11 上代 ¥80
 //   対象: Tシャツ・ロングTシャツ・ポロ (★ オプション: state.options.foldingBag が true の時のみ加算)
-const FOLDING_FEE_PER_PIECE = 80;
+const FOLDING_FEE_PER_PIECE = 80;   // 🚫 直接使わないこと → PCFG_FEES.foldingFeePerPiece を見る
+// ★ 2026-12-02: 社内の「💴 料金設定」から変えられる金額。
+//   🚫 色替え代・たたみ代を数字で直書きしないこと（料金設定で変えても効かなくなる）。
+//   🔒 const の数値は後から代入できないので、オブジェクトに入れて中身だけ差し替える。
+const PCFG_FEES = {
+  colorChangeCost:    1000,                    // 色替え代（版ごとに1回）
+  foldingFeePerPiece: FOLDING_FEE_PER_PIECE,   // たたみ・袋入れ（1枚あたり）
+};
 function getFoldingFee(){
   if(!state.options || !state.options.foldingBag) return 0;
   let total = 0;
@@ -4459,7 +4468,7 @@ function getFoldingFee(){
     if(!['tshirt','long','polo'].includes(l.category.key)) return;
     let qty = 0;
     Object.values(l.qtyBySize || {}).forEach(n => { qty += Number(n) || 0; });
-    total += FOLDING_FEE_PER_PIECE * qty;
+    total += PCFG_FEES.foldingFeePerPiece * qty;
   });
   return total;
 }
@@ -8115,13 +8124,13 @@ function calcEstimate(){
         }
         return n;
       };
-      if(!vlist || !vlist.length){ colorChangeCost += 1000 * countFor(null); return; }
+      if(!vlist || !vlist.length){ colorChangeCost += PCFG_FEES.colorChangeCost * countFor(null); return; }
       let sum = 0, any = false;
       vlist.forEach((v, vi) => {
         if(group.some(x => lineQtyOf(x) > 0 && (_variantQtys(x, vlist)[vi] || 0) > 0)) any = true;
         sum += countFor(vi);
       });
-      colorChangeCost += 1000 * (any ? sum : countFor(null));
+      colorChangeCost += PCFG_FEES.colorChangeCost * (any ? sum : countFor(null));
     });
   });
 
@@ -9910,6 +9919,45 @@ function _applyPricingConfig(cfg){
     });
     if(isFinite(Number(cfg.smallOrderFee)) && Number(cfg.smallOrderFee) >= 0) PRICING.smallOrderFee = Number(cfg.smallOrderFee);
     if(isFinite(Number(cfg.toningInkCost)) && Number(cfg.toningInkCost) >= 0) PRICING.toningInkCost = Number(cfg.toningInkCost);
+    // ★ 2026-12-02 Phase2: インク代（サイズ×色数×枚数帯）・転写代（サイズ×色数）を1つずつ上書き。
+    //   🔒 設定に無い段は手元の値を残す（丸ごと差し替えない＝段を足しても欠けない）
+    if(cfg.inkCost && typeof cfg.inkCost === 'object'){
+      PRICING.inkCost = PRICING.inkCost || {};
+      Object.keys(cfg.inkCost).forEach(function(sz){
+        if(!cfg.inkCost[sz] || typeof cfg.inkCost[sz] !== 'object') return;
+        PRICING.inkCost[sz] = PRICING.inkCost[sz] || {};
+        Object.keys(cfg.inkCost[sz]).forEach(function(cc){
+          if(!cfg.inkCost[sz][cc] || typeof cfg.inkCost[sz][cc] !== 'object') return;
+          PRICING.inkCost[sz][cc] = PRICING.inkCost[sz][cc] || {};
+          Object.keys(cfg.inkCost[sz][cc]).forEach(function(bd){
+            const v = Number(cfg.inkCost[sz][cc][bd]);
+            if(isFinite(v) && v >= 0) PRICING.inkCost[sz][cc][bd] = v;
+          });
+        });
+      });
+    }
+    if(cfg.transferCost && typeof cfg.transferCost === 'object'){
+      PRICING.transferCost = PRICING.transferCost || {};
+      Object.keys(cfg.transferCost).forEach(function(sz){
+        if(!cfg.transferCost[sz] || typeof cfg.transferCost[sz] !== 'object') return;
+        PRICING.transferCost[sz] = PRICING.transferCost[sz] || {};
+        Object.keys(cfg.transferCost[sz]).forEach(function(cc){
+          const v = Number(cfg.transferCost[sz][cc]);
+          if(isFinite(v) && v >= 0) PRICING.transferCost[sz][cc] = v;
+        });
+      });
+    }
+    // ★ 2026-12-02 Phase2: 送料（1箱）・1箱に入る枚数・色替え代・たたみ代
+    //   🔒 const オブジェクトの中身だけ差し替える（参照を保つ＝計算側が見ている物と同じ）
+    if(isFinite(Number(cfg.shippingPerBox)) && Number(cfg.shippingPerBox) >= 0) SHIPPING_RATES.perBox = Number(cfg.shippingPerBox);
+    if(cfg.perBoxQty && typeof cfg.perBoxQty === 'object'){
+      Object.keys(cfg.perBoxQty).forEach(function(k){
+        const v = parseInt(cfg.perBoxQty[k], 10);
+        if(isFinite(v) && v >= 1) PER_BOX_QTY[k] = v;
+      });
+    }
+    if(isFinite(Number(cfg.colorChangeCost)) && Number(cfg.colorChangeCost) >= 0) PCFG_FEES.colorChangeCost = Number(cfg.colorChangeCost);
+    if(isFinite(Number(cfg.foldingFeePerPiece)) && Number(cfg.foldingFeePerPiece) >= 0) PCFG_FEES.foldingFeePerPiece = Number(cfg.foldingFeePerPiece);
     window._pricingConfigApplied = true;
     try { if(typeof renderDeadline === 'function') renderDeadline(); } catch(_){}
     try { if(typeof refreshChrome === 'function') refreshChrome(); } catch(_){}
