@@ -4670,6 +4670,23 @@ const PRICING = {
   },
 };
 
+// ★ 2026-12-03: アップチャージの決め方（料金設定で変えられる）。
+//   'yen' ＝ 円/枚そのまま ／ 'mul' ＝ 1枚あたりプリント代 × 倍率（差額を上乗せ）
+//   🚫 const の数値は後から代入できないので、オブジェクトに入れて中身だけ差し替える
+//      （_applyPricingConfig が in-place で書き換える＝参照を保つ）。
+const PCFG_MODES = {
+  upchargeMode:   { tshirt:'yen', sweat:'yen', outer:'yen' },
+  upchargeMul:    { tshirt:1.5,   sweat:1.5,   outer:1.5 },
+  specialInkMode: { '特殊':'yen', '蛍光':'yen' },
+  specialInkMul:  { '特殊':1.5,   '蛍光':1.5 },
+};
+// 倍率モードの金額（base + 戻り値 = round(base × 倍率)）。土台が無ければ 0。
+function _pcfgMulAdd(mul, basePerPiece){
+  const m = Number(mul), b = Number(basePerPiece) || 0;
+  if(!isFinite(m) || m <= 1 || b <= 0) return 0;
+  return Math.max(0, Math.round(b * m) - b);
+}
+
 // 素材追加料金 (★ 2026-04-28 修正: パーカー/スウェットのみ全プリント加算。 ロンTは「袖いっぱい(34x12cm)」のプリントだけ加算)
 function getCategoryUpcharge(category){
   if(!category || !category.key) return 0;
@@ -4689,6 +4706,31 @@ function getPrintUpcharge(category, printDesign){
   }
   // その他カテゴリは getCategoryUpcharge と同じ (ライン全体で一律)
   return getCategoryUpcharge(category);
+}
+// ★ 2026-12-03: この素材追加料金が料金設定のどのキーで決まるか（'sweat' または ''）。
+//   🔒 getPrintUpcharge の判定とぴったり同じにする（ここだけズレると倍率が当たらない）。
+function _upchKeyOf(category, printDesign){
+  const k = category && category.key;
+  if(!k) return '';
+  if(k === 'hoodie' || k === 'sweat') return 'sweat';
+  if(k === 'long' && printDesign && printDesign.size === '34x12cm') return 'sweat';
+  return '';
+}
+// ★ 2026-12-03: 素材追加料金（1枚あたり）。料金設定で「円/枚」か「プリント代の倍率」を選べる。
+//   basePerPiece ＝ そのプリントの1枚あたりプリント代（インク代 or 転写代）
+function _upchPerPiece(category, printDesign, basePerPiece){
+  const key = _upchKeyOf(category, printDesign);
+  if(!key) return 0;
+  if(String((PCFG_MODES.upchargeMode || {})[key] || 'yen') !== 'mul') return getPrintUpcharge(category, printDesign);
+  return _pcfgMulAdd((PCFG_MODES.upchargeMul || {})[key], basePerPiece);
+}
+// ★ 2026-12-03: 特殊色（金銀・蛍光）の上乗せ。料金設定で「円/枚」か「インク代の倍率」を選べる。
+function _specialInkFee(group, basePerPiece){
+  if(group !== '特殊' && group !== '蛍光') return 0;
+  if(String((PCFG_MODES.specialInkMode || {})[group] || 'yen') !== 'mul'){
+    return (PRICING.specialInkUpcharge && PRICING.specialInkUpcharge[group]) || 0;
+  }
+  return _pcfgMulAdd((PCFG_MODES.specialInkMul || {})[group], basePerPiece);
 }
 
 /* ============================================================
@@ -7437,12 +7479,18 @@ function openInkPicker(area, slotIdx, isOverride){
     : INK_COLORS;
   grid.innerHTML = colors.map(c => {
     // ★ 2026-04-30 特殊色 (金銀/蛍光) には +¥XX のアップチャージマーク表示
+    // ★ 2026-12-03: 料金設定が「インク代の倍率」のときは +¥ ではなく ×1.5 と出す
+    const _isSpGrp = (c.group === '特殊' || c.group === '蛍光');
+    const _spMul = Number((PCFG_MODES.specialInkMul || {})[c.group]) || 0;
+    const _isMulSp = _isSpGrp && String((PCFG_MODES.specialInkMode || {})[c.group] || 'yen') === 'mul' && _spMul > 1;
     const upFee = (PRICING.specialInkUpcharge && PRICING.specialInkUpcharge[c.group]) || 0;
-    const upBadge = upFee > 0
-      ? `<span class="ink-pick-upcharge">+¥${upFee}</span>`
+    const upText = _isMulSp ? ('×' + _spMul) : (upFee > 0 ? ('+¥' + upFee) : '');
+    const upTitle = _isMulSp ? (' (インク代の' + _spMul + '倍)') : (upFee > 0 ? (' (+¥' + upFee + '/枚)') : '');
+    const upBadge = upText
+      ? `<span class="ink-pick-upcharge">${upText}</span>`
       : '';
     return `
-    <div class="ink-pick-cell ${isLight(c.hex)?'is-light':''}" data-id="${c.id}" style="background:${c.hex};" title="${c.id} ${c.name}${upFee>0?' (+¥'+upFee+'/枚)':''}">
+    <div class="ink-pick-cell ${isLight(c.hex)?'is-light':''}" data-id="${c.id}" style="background:${c.hex};" title="${c.id} ${c.name}${upTitle}">
       <span class="ink-pick-name">${c.name}</span>
       ${upBadge}
     </div>
@@ -7975,7 +8023,10 @@ function calcEstimate(){
       if(METHODS_CONSULT.includes(d.method)){ hasConsult = true; return; }
 
       // ★ 2026-04-28 修正: アップチャージはプリント毎に判定 (ロンT袖いっぱい対応)
-      const upch = getPrintUpcharge(l.category, d);
+      // ★ 2026-12-03: 倍率モードのために「1枚あたりプリント代」を土台にするので、
+      //   金額は下の各ブロックで _upchPerPiece(..., _ppBase) として出す。
+      //   🚫 ここで先に金額を決めないこと（土台がまだ分からない）。
+      let _ppBase = 0;
 
       if(d.method === 'シルクスクリーン'){
         // ★ 色替えライン (reuse) の場合: 版代は加算しない (親で計上済み)
@@ -8011,17 +8062,22 @@ function calcEstimate(){
         //   例: 小版20枚→「10〜29枚」帯×20 / 大版80枚→「50〜99枚」帯×80。合算は「同じ版で色替え」時のみ(色替え代機構)。
         if(_dualActive(d)){
           const vqs = _variantQtys(l, d.dualVariants);
-          let anyUp = false;
+          let anyUp = false, _dvSum = 0, _dvQty = 0;
           d.dualVariants.forEach((v, vi) => {
             if(!v || !v.size || !(vqs[vi] > 0)) return;
             const tbl = (PRICING.inkCost[v.size] || {})[colorKey];
-            if(tbl){ inkCost += (tbl[getInkQtyKey(vqs[vi])] || 0) * vqs[vi]; anyUp = true; }
+            if(tbl){
+              const _u = tbl[getInkQtyKey(vqs[vi])] || 0;
+              inkCost += _u * vqs[vi]; _dvSum += _u * vqs[vi]; _dvQty += vqs[vi]; anyUp = true;
+            }
           });
-          if(anyUp) upchargeCost += upch * lineQty;
+          _ppBase = _dvQty > 0 ? Math.round(_dvSum / _dvQty) : 0;   // 区分混在は1枚あたりの平均
+          if(anyUp) upchargeCost += _upchPerPiece(l.category, d, _ppBase) * lineQty;
         } else if(sizeTbl){
           const perPiece = sizeTbl[inkQtyKey] || 0;
+          _ppBase = perPiece;
           inkCost += perPiece * lineQty;
-          upchargeCost += upch * lineQty;
+          upchargeCost += _upchPerPiece(l.category, d, _ppBase) * lineQty;
         }
         // ★ 2026-04-30 特殊色 (金銀/蛍光) アップチャージ計算
         //   inkSlots を見て特殊・蛍光グループの色が含まれていれば、 1色×1枚あたりの単価を加算
@@ -8033,7 +8089,7 @@ function calcEstimate(){
           if(!inkId) return;
           const ink = _findInkSlot(inkId);
           if(!ink) return;
-          const fee = (PRICING.specialInkUpcharge && PRICING.specialInkUpcharge[ink.group]) || 0;
+          const fee = _specialInkFee(ink.group, _ppBase);
           if(fee > 0) specialInkCost += fee * lineQty;
           const _tk = _toningKeyOf(ink.name); if(_tk) _toningSet.add(_tk);  // ★ 2026-06-24: 調色(PANTONE)カウント
         });
@@ -8042,19 +8098,24 @@ function calcEstimate(){
         // ★ 2026-06-17: 別サイズ(N区分)=区分ごとの転写代×その区分の枚数(版なし)。
         if(_dualActive(d)){
           const vqs = _variantQtys(l, d.dualVariants);
-          let anyT = false;
+          let anyT = false, _dvSum = 0, _dvQty = 0;
           d.dualVariants.forEach((v, vi) => {
             if(!v || !v.size || !(vqs[vi] > 0)) return;
             const tbl = PRICING.transferCost[v.size];
-            if(tbl){ transferCost += (tbl[tColorKey] || 0) * vqs[vi]; anyT = true; }
+            if(tbl){
+              const _u = tbl[tColorKey] || 0;
+              transferCost += _u * vqs[vi]; _dvSum += _u * vqs[vi]; _dvQty += vqs[vi]; anyT = true;
+            }
           });
-          if(anyT) upchargeCost += upch * lineQty;
+          _ppBase = _dvQty > 0 ? Math.round(_dvSum / _dvQty) : 0;   // 区分混在は1枚あたりの平均
+          if(anyT) upchargeCost += _upchPerPiece(l.category, d, _ppBase) * lineQty;
         } else {
           const sizeTbl = PRICING.transferCost[d.size];
           if(sizeTbl){
             const perPiece = sizeTbl[tColorKey] || 0;
+            _ppBase = perPiece;
             transferCost += perPiece * lineQty;
-            upchargeCost += upch * lineQty;
+            upchargeCost += _upchPerPiece(l.category, d, _ppBase) * lineQty;
           }
         }
         // ★ 2026-04-30 転写でも特殊色アップチャージ (フルカラー価格時のみ inkSlots 走査)
@@ -8065,7 +8126,7 @@ function calcEstimate(){
           if(!inkId) return;
           const ink = _findInkSlot(inkId);
           if(!ink) return;
-          const fee = (PRICING.specialInkUpcharge && PRICING.specialInkUpcharge[ink.group]) || 0;
+          const fee = _specialInkFee(ink.group, _ppBase);
           if(fee > 0) specialInkCost += fee * lineQty;
           const _tk = _toningKeyOf(ink.name); if(_tk) _toningSet.add(_tk);  // ★ 2026-06-24: 調色(PANTONE)カウント
         });
@@ -9956,6 +10017,22 @@ function _applyPricingConfig(cfg){
         if(isFinite(v) && v >= 1) PER_BOX_QTY[k] = v;
       });
     }
+    // ★ 2026-12-03: アップチャージの決め方（円/倍率）。🔒 中身だけ差し替える（参照を保つ）
+    ['upchargeMode','specialInkMode'].forEach(function(k){
+      if(!cfg[k] || typeof cfg[k] !== 'object') return;
+      PCFG_MODES[k] = PCFG_MODES[k] || {};
+      Object.keys(cfg[k]).forEach(function(kk){
+        if(cfg[k][kk] === 'mul' || cfg[k][kk] === 'yen') PCFG_MODES[k][kk] = cfg[k][kk];
+      });
+    });
+    ['upchargeMul','specialInkMul'].forEach(function(k){
+      if(!cfg[k] || typeof cfg[k] !== 'object') return;
+      PCFG_MODES[k] = PCFG_MODES[k] || {};
+      Object.keys(cfg[k]).forEach(function(kk){
+        const mv = Number(cfg[k][kk]);
+        if(isFinite(mv) && mv >= 1 && mv <= 5) PCFG_MODES[k][kk] = mv;
+      });
+    });
     if(isFinite(Number(cfg.colorChangeCost)) && Number(cfg.colorChangeCost) >= 0) PCFG_FEES.colorChangeCost = Number(cfg.colorChangeCost);
     if(isFinite(Number(cfg.foldingFeePerPiece)) && Number(cfg.foldingFeePerPiece) >= 0) PCFG_FEES.foldingFeePerPiece = Number(cfg.foldingFeePerPiece);
     window._pricingConfigApplied = true;
