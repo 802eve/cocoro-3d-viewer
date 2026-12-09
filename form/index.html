@@ -4416,11 +4416,19 @@ const PICKUP_TIMES = ['指定なし','10-12時','12-14時','14-16時','16-17時'
 //   1箱 ¥1,300 / カテゴリ別収容数:
 //     Tシャツ 100枚, ロンT 70枚, ポロ 80枚, パーカー 40枚, スウェット 40枚, その他 40枚
 //   合算後の送料 = カテゴリ別箱数の合計 × ¥1,300
-//   メール便: Tシャツ 1枚のみのとき 仮 ¥250 (Excel 受領後確定)
+//   メール便（802Eve発送）: ★ 2026-12-09 ユーザー確定
+//     対象カテゴリ＝Tシャツ・ロンT・ポロ のみ／合計 MAILBIN.maxQty 枚まで／¥400
+//     🔒 箱では数えない（shippingBoxes は 0）。社内は formJson.shipKind='mailbin' で読む。
 const SHIPPING_RATES = {
   perBox:  1300,    // 1 箱あたり料金
-  mailbin: 250,     // メール便
+  mailbin: 400,     // メール便（1件あたり）— ★ 2026-12-09: 仮値 ¥250 → ¥400（ユーザー確定）
 };
+// ★ 2026-12-09: メール便の条件。🔒 料金設定（💴）から変えられる値は中身だけ差し替える（参照を保つ）
+const MAILBIN = {
+  maxQty: 1,                            // ここまでの枚数ならメール便
+  cats:   ['tshirt','long','polo'],     // 🚫 パーカー・スウェット・その他は厚みで入らないので対象外
+};
+function _mailbinOkCat(catKey){ return MAILBIN.cats.indexOf(String(catKey || '')) >= 0; }
 const PER_BOX_QTY = {
   tshirt: 100,
   long:   70,
@@ -4473,18 +4481,25 @@ function getFoldingFee(){
   return total;
 }
 
-// メール便適用条件: Tシャツ 1枚のみ (★ ダミー仕様: 1ライン Tシャツ 合計1枚)
+// ★ 2026-12-09: メール便（802Eve発送）の適用条件 — ユーザー確定
+//   「枚数が1枚以上あるライン」がちょうど1つ・そのカテゴリが Tシャツ／ロンT／ポロ・合計が maxQty 枚以下。
+//   🚫 旧 `state.lines.length !== 1` には戻さないこと（枚数0のラインを足しただけでメール便が外れていた）。
 function isMailbinEligible(){
-  if(state.lines.length !== 1) return false;
-  const l = state.lines[0];
-  if(!l.category || l.category.key !== 'tshirt') return false;
-  // qtyBySize 合計 = 1
-  let total = 0;
-  Object.values(l.qtyBySize || {}).forEach(n => { total += Number(n) || 0; });
-  return total === 1;
+  let total = 0, liveLines = 0, okCat = true;
+  (state.lines || []).forEach(l => {
+    let q = 0;
+    Object.values((l && l.qtyBySize) || {}).forEach(n => { q += Number(n) || 0; });
+    if(q <= 0) return;
+    liveLines++;
+    total += q;
+    if(!l.category || !_mailbinOkCat(l.category.key)) okCat = false;
+  });
+  if(liveLines !== 1 || !okCat) return false;
+  const max = (parseInt(MAILBIN.maxQty, 10) >= 1) ? parseInt(MAILBIN.maxQty, 10) : 1;
+  return total >= 1 && total <= max;
 }
 
-// 送料を取得 (受取方法="pickup" なら 0、メール便条件なら 1枚分のみ ¥250、それ以外は箱数計算)
+// 送料を取得 (受取方法="pickup" なら 0、メール便条件なら ¥400、それ以外は箱数計算)
 function getShippingFee(){
   if(state.delivery.method === 'pickup') return 0;
   if(isMailbinEligible()) return SHIPPING_RATES.mailbin;
@@ -8242,6 +8257,8 @@ function calcEstimate(){
     beforeTax, adjusted: beforeTax, taxIncluded, unitPrice,
     hasConsult,
     fulfillmentMethod: state.delivery.method,
+    // ★ 2026-12-09: メール便（802Eve発送）かどうか。表示と保存（costBreakdown.shipKind）で使う
+    isMailbin: (state.delivery.method !== 'pickup') && isMailbinEligible(),
   };
 }
 
@@ -8337,8 +8354,13 @@ function renderReview(){
   if(est.smallOrderFee > 0) priceRows.push(['小口手数料（5枚以下）', `¥${est.smallOrderFee.toLocaleString()}`]);
   if(est.foldingFee > 0)   priceRows.push(['たたみ・袋入れ', `¥${est.foldingFee.toLocaleString()}`]);
   if(est.shippingFee > 0){
-    const boxes = (typeof calcShippingBoxes === 'function') ? calcShippingBoxes() : 0;
-    const lbl = (boxes > 1) ? `送料（${boxes}箱）` : '送料';
+    // ★ 2026-12-09: メール便は箱で数えないので箱数を出さない
+    let lbl;
+    if(est.isMailbin) lbl = '送料（メール便）';
+    else {
+      const boxes = (typeof calcShippingBoxes === 'function') ? calcShippingBoxes() : 0;
+      lbl = (boxes > 1) ? `送料（${boxes}箱）` : '送料';
+    }
     priceRows.push([lbl, `¥${est.shippingFee.toLocaleString()}`]);
   }
   if(est.fulfillmentMethod === 'pickup') priceRows.push(['受取方法', '直接受取（送料無料）']);
@@ -8637,7 +8659,10 @@ function buildSubmitPayload(est){
       smallOrderFee:   est.smallOrderFee,
       foldingFee:      est.foldingFee,
       shippingFee:     est.shippingFee,
-      shippingBoxes:   (typeof calcShippingBoxes === 'function') ? calcShippingBoxes() : 0,
+      // ★ 2026-12-09: メール便は箱で数えない（0箱）。従来は 1枚でも「1箱 ¥250」と記録され、
+      //   社内で受取方法を触ると 箱数×¥1,300 に化けていた。
+      shippingBoxes:   est.isMailbin ? 0 : ((typeof calcShippingBoxes === 'function') ? calcShippingBoxes() : 0),
+      shipKind:        est.isMailbin ? 'mailbin' : '',
       subtotal:        est.subtotal,
       dlMul:           est.dlMul,
       dlBase:          est.dlBase,
@@ -9139,8 +9164,10 @@ function buildDocumentHtml(type){
       if(isPickup){
         rows += `<tr><td class="ind2" style="color:#856404;">🏬 直接受取（送料無料）</td><td></td><td style="text-align:right;color:#856404;">¥0</td></tr>`;
       } else if(shippingFee > 0){
+        // ★ 2026-12-09: メール便（802Eve発送）は箱で数えない
         const boxes = cb.shippingBoxes || 0;
-        const lbl = (boxes > 1) ? `🚚 送料（${boxes}箱）` : '🚚 送料';
+        const lbl = (cb.shipKind === 'mailbin') ? '📮 送料（メール便）'
+                  : ((boxes > 1) ? `🚚 送料（${boxes}箱）` : '🚚 送料');
         rows += `<tr><td class="ind2" style="color:#155724;">${lbl}</td><td></td><td style="text-align:right;color:#155724;">+¥${shippingFee.toLocaleString()}</td></tr>`;
       }
       rows += `<tr class="sub-cat"><td class="ind1">オプション・配送小計</td><td></td><td style="text-align:right;">+¥${(foldingFee + shippingFee).toLocaleString()}</td></tr>`;
@@ -10014,6 +10041,9 @@ function _applyPricingConfig(cfg){
     // ★ 2026-12-02 Phase2: 送料（1箱）・1箱に入る枚数・色替え代・たたみ代
     //   🔒 const オブジェクトの中身だけ差し替える（参照を保つ＝計算側が見ている物と同じ）
     if(isFinite(Number(cfg.shippingPerBox)) && Number(cfg.shippingPerBox) >= 0) SHIPPING_RATES.perBox = Number(cfg.shippingPerBox);
+    // ★ 2026-12-09: メール便（1件あたり）と、メール便で送れる枚数
+    if(isFinite(Number(cfg.shippingMailbin)) && Number(cfg.shippingMailbin) >= 0) SHIPPING_RATES.mailbin = Number(cfg.shippingMailbin);
+    if(parseInt(cfg.mailbinMaxQty, 10) >= 1) MAILBIN.maxQty = parseInt(cfg.mailbinMaxQty, 10);
     if(cfg.perBoxQty && typeof cfg.perBoxQty === 'object'){
       Object.keys(cfg.perBoxQty).forEach(function(k){
         const v = parseInt(cfg.perBoxQty[k], 10);
