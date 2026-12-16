@@ -7678,6 +7678,8 @@ const SIZE_DIMS_CM = {
   // 袖いっぱい（縦34cm × 幅12cm の縦長）2026-04-24 追加
   //   → rotated=0 で 12×34 縦長、rotated=1 で 34×12 横長
   '34x12cm':   { w: 12,   h: 34   },
+  // ★ 2026-12-16: 袖の大版（縦44cm × 幅9cm の縦長）
+  '44x9cm':    { w: 9,    h: 44   },
   // 用紙サイズ（縦長デフォルト）
   'A4サイズ内': { w: 21,   h: 29.7 },
   'B4サイズ内': { w: 25.7, h: 36.4 },
@@ -12940,7 +12942,7 @@ function _3d_launchViewer(cfg){
   try { sessionStorage.setItem('tshirt3dConfig', json); } catch(e){}
   const modelKey = _3d_getModelKey();
   // ★ 2026-05-08: viewer.html バージョン (unlit overlay) — キャッシュバスティング
-  let url = _3D_VIEWER_PATH + '?model=' + modelKey + '&cfgKey=' + encodeURIComponent(cfgKey) + '&v=94';
+  let url = _3D_VIEWER_PATH + '?model=' + modelKey + '&cfgKey=' + encodeURIComponent(cfgKey) + '&v=95';
   // ★ 2026-05-29: 戻り先 URL を渡す (viewer の「戻る」で確実に元ページへ戻すため。
   //   window.close() がブロックされるモバイル等でも back URL で現タブを置換して戻れる)
   try { url += '&back=' + encodeURIComponent(location.href); } catch(e){}

@@ -4452,11 +4452,18 @@ function calcShippingBoxes(){
     if(q <= 0) return;
     byCat[k] = (byCat[k] || 0) + q;
   });
-  let totalBoxes = 0;
+  // ★ 2026-12-16: カテゴリごとに切り上げて足すと、ロンT5枚＋Tシャツ5枚のような
+  //   「どう考えても1箱」の組み合わせでも 2箱 になっていた。
+  //   → カテゴリごとの「箱の使い具合」を足してから、最後に1回だけ切り上げる。
+  //   🔒 1カテゴリだけの注文は ceil(q / perBox) と完全に同じ値（非回帰）。
+  //   🚫 社内の window._shipBoxesFor と **必ず同じ式** にしておくこと。
+  let load = 0;
   Object.entries(byCat).forEach(([k, q]) => {
-    totalBoxes += Math.ceil(q / _perBoxFor(k));
+    const per = _perBoxFor(k);
+    if(q > 0 && per > 0) load += q / per;
   });
-  return totalBoxes;
+  if(load <= 0) return 0;
+  return Math.max(1, Math.ceil(load - 1e-9));
 }
 // たたみ・袋入れ料金 (per piece) — 加工_価格表.xlsm の upcharge11 上代 ¥80
 //   対象: Tシャツ・ロングTシャツ・ポロ (★ オプション: state.options.foldingBag が true の時のみ加算)
@@ -4593,6 +4600,7 @@ const PRICING = {
     '34cm角内':  8000,
     '34cm角以上': 9000,
     '34x12cm':   8000,
+    '44x9cm':    9000,
     'reuse':     1000,
   },
   inkCost: {
@@ -4630,6 +4638,13 @@ const PRICING = {
       '3色':        {'1~4':1560,'5~9':1310,'10~29':1060,'30~49':850,'50~99':700,'100~':570},
       '4色':        {'1~4':1960,'5~9':1660,'10~29':1360,'30~49':1090,'50~99':900,'100~':730},
     },
+    // ★ 2026-12-16: 44x9cm（袖の大版・縦44×幅9cm）は大版扱い＝34cm角内 × 1.5。4色は作らない（要相談）。
+    '44x9cm': {
+      '単色':       {'1~4':1140,'5~9':915,'10~29':690,'30~49':555,'50~99':450,'100~':375},
+      '単色(特色)': {'1~4':1710,'5~9':1372,'10~29':1035,'30~49':832,'50~99':675,'100~':562},
+      '2色':        {'1~4':1740,'5~9':1440,'10~29':1140,'30~49':915,'50~99':750,'100~':615},
+      '3色':        {'1~4':2340,'5~9':1965,'10~29':1590,'30~49':1275,'50~99':1050,'100~':855},
+    },
   },
   transferCost: {
     '5cm角内':  {'単色':600, 'フルカラー':800},
@@ -4650,6 +4665,7 @@ const PRICING = {
       '34cm角内':  {fee:0, label:'標準（34cm角内）'},
       '34cm角以上': {fee:0, label:'大判（34cm角以上）'},
       '34x12cm':   {fee:0, label:'袖いっぱい（縦34×幅12cm）'},
+      '44x9cm':    {fee:0, label:'袖の大版（縦44×幅9cm）'},
     },
     '転写': {
       '5cm角内':   {fee:0, label:'極小（5cm角内）'},
@@ -4710,16 +4726,11 @@ function getCategoryUpcharge(category){
   // ロンT (long) は通常 0、 個別プリントで判定 (calcEstimate 内で getPrintUpcharge を使用)
   return 0;
 }
-// ★ プリント単位のアップチャージ判定 (ロンTの袖いっぱい対応)
+// ★ 2026-12-16: ロンTの袖いっぱいに付けていた追加料金を廃止
+//   （ユーザー確定: 袖にプリントしても追加料金は発生しない）。
+//   素材（パーカー・スウェット）のアップチャージはそのまま＝社内の _printUpchargePerPiece と同じ挙動。
+//   🚫 `k === 'long' && size === '34x12cm'` の分岐を戻さないこと。
 function getPrintUpcharge(category, printDesign){
-  if(!category || !category.key) return 0;
-  const k = category.key;
-  // ロンT袖いっぱい: 袖箇所 + size='34x12cm' のときだけ加算
-  if(k === 'long'){
-    if(printDesign && printDesign.size === '34x12cm') return PRICING.upcharge.sweat || 120;
-    return 0;
-  }
-  // その他カテゴリは getCategoryUpcharge と同じ (ライン全体で一律)
   return getCategoryUpcharge(category);
 }
 // ★ 2026-12-03: この素材追加料金が料金設定のどのキーで決まるか（'sweat' または ''）。
@@ -4728,7 +4739,7 @@ function _upchKeyOf(category, printDesign){
   const k = category && category.key;
   if(!k) return '';
   if(k === 'hoodie' || k === 'sweat') return 'sweat';
-  if(k === 'long' && printDesign && printDesign.size === '34x12cm') return 'sweat';
+  // ★ 2026-12-16: ロンTの袖いっぱいは対象外にした（getPrintUpcharge と必ず同じにする）
   return '';
 }
 // ★ 2026-12-03: 素材追加料金（1枚あたり）。料金設定で「円/枚」か「プリント代の倍率」を選べる。
@@ -4891,7 +4902,7 @@ function _findInkSlot(v){
 // 箇所×カテゴリ別の使用可能サイズフィルタ（v12 移植）
 const _PRINT_LOC_CHEST  = new Set(['左胸','右胸']);
 const _PRINT_LOC_SLEEVE = new Set(['左袖','右袖']);
-const _SLEEVE_ONLY_KEYS = new Set(['12cm角内','34x12cm']);
+const _SLEEVE_ONLY_KEYS = new Set(['12cm角内','34x12cm','44x9cm']);
 // ★ L2 2026-05-02: 長袖カテゴリ (ロンT/パーカー/ジップパーカー/スウェット) は袖いっぱい(34x12cm) 選択可
 const _LONG_SLEEVE_CATEGORIES = new Set(['long','hoodie','hoodie_zip','sweat']);
 function getAllowedSizeKeys(meth, loc, categoryKey){
@@ -4905,7 +4916,7 @@ function getAllowedSizeKeys(meth, loc, categoryKey){
   }
   if(_PRINT_LOC_SLEEVE.has(loc)){
     if(isLongSleeve){
-      return all.filter(k => ['5cm角内','10cm角内','12cm角内','15cm角内','34x12cm'].includes(k));
+      return all.filter(k => ['5cm角内','10cm角内','12cm角内','15cm角内','34x12cm','44x9cm'].includes(k));
     }
     return all.filter(k => k === '15cm角内' || k === '5cm角内' || k === '10cm角内');
   }
@@ -4996,7 +5007,7 @@ const GAS_SUBMIT_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyq0g8hYFFJ
 //   doPost: { action:'saveFormJson', orderId, formJson } で構造化データを Phase5 platform に保存
 const PLATFORM_GAS_ENDPOINT = 'https://script.google.com/macros/s/AKfycby8Yz78JtNQlS615qq44QhQ0qEKjOL9An_qn6DelmN16Mm16VlTfF8kjfcl0nrJA788LQ/exec';
 // ★ 2026-04-26: viewer.html を更新したらこの番号を上げる → ブラウザキャッシュ無効化
-const VIEWER_VERSION = '94';
+const VIEWER_VERSION = '95';
 const ROTATION_SPEED_DEFAULT = 1.25;
 
 /* ★ 2026-06-05: 3D OFFモード判定 ──────────────────────────────────────
